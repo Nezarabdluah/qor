@@ -332,7 +332,23 @@ test('preview-drafts enforces cookie auth, optional KV overlay injection, and ki
     const authMod = await server.ssrLoadModule('/functions/_lib/previewAuth.ts');
 
     const secret = 'test-preview-secret-key-32-chars-min';
-    const validCookie = await authMod.createPreviewCookieValue(secret);
+    const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/130.0.0.0 Safari/537.36';
+    const deviceId = 'desktop-device-id-0123456789abcdef';
+    const validCookie = await authMod.createPreviewCookieValue(secret, 1, deviceId);
+    const enrolledVault = JSON.stringify({
+      version: 2,
+      epoch: 1,
+      enrollmentLocked: false,
+      devices: [
+        {
+          id: deviceId,
+          label: 'Windows Laptop',
+          deviceClass: 'desktop',
+          active: true,
+          enrolledAt: new Date().toISOString(),
+        },
+      ],
+    });
     const sampleHtml = '<!doctype html><html><body><canvas id="c"></canvas></body></html>';
     const sampleProfile = JSON.stringify({
       schema: 'qor-cinema-profile/v1',
@@ -362,12 +378,16 @@ test('preview-drafts enforces cookie auth, optional KV overlay injection, and ki
 
     // 2. Authorized request with kill-switch (no _studio/director.js in KV) -> untouched HTML
     const killSwitchKv = new Map([
+      ['_auth/devices.json', enrolledVault],
       ['drafts/002-light-bender-lab.html', sampleHtml],
       ['_studio/profiles/002-light-bender-lab.json', sampleProfile],
     ]);
     const killSwitchRes = await draftMod.onRequestGet({
       request: new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
-        headers: { Cookie: `${authMod.PREVIEW_COOKIE_NAME}=${validCookie}` },
+        headers: {
+          Cookie: `${authMod.PREVIEW_COOKIE_NAME}=${validCookie}`,
+          'User-Agent': desktopUa,
+        },
       }),
       params: { id: '002-light-bender-lab' },
       env: {
@@ -385,13 +405,17 @@ test('preview-drafts enforces cookie auth, optional KV overlay injection, and ki
 
     // 3. Authorized request with _studio/director.js + profile in KV -> safely injected before </body>
     const activeKv = new Map([
+      ['_auth/devices.json', enrolledVault],
       ['drafts/002-light-bender-lab.html', sampleHtml],
       ['_studio/director.js', sampleDirector],
       ['_studio/profiles/002-light-bender-lab.json', sampleProfile],
     ]);
     const activeRes = await draftMod.onRequestGet({
       request: new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
-        headers: { Cookie: `${authMod.PREVIEW_COOKIE_NAME}=${validCookie}` },
+        headers: {
+          Cookie: `${authMod.PREVIEW_COOKIE_NAME}=${validCookie}`,
+          'User-Agent': desktopUa,
+        },
       }),
       params: { id: '002-light-bender-lab' },
       env: {
@@ -456,13 +480,356 @@ test('preview-drafts enforces cookie auth, optional KV overlay injection, and ki
     'data-qor-control',
     'data-qor-range',
     'data-qor-drawer-toggle',
+    'data-qor-lang',
     'data-qor-danger',
   ]) {
     assert.ok(contractText.includes(attr), `contract doc must document ${attr}`);
   }
+  assert.match(contractText, /navigator\.language/, 'contract doc must document navigator.language auto-init');
+  assert.match(contractText, /\?lang=ar\|en/, 'contract doc must document ?lang=ar|en query override');
   assert.doesNotMatch(
     contractText,
     /\bCloudflare KV\b|\bSTUDIO_DRAFTS_KV\b|_studio\/|private vault/i,
     'public contract doc must not mention KV storage or private infrastructure'
   );
+});
+
+test('CSP and security headers in functions/_lib/previewAuth.ts stay in exact parity with public/_headers', async () => {
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    root: ROOT,
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+
+  try {
+    const authMod = await server.ssrLoadModule('/functions/_lib/previewAuth.ts');
+    const headersPath = path.join(ROOT, 'public', '_headers');
+    const blocks = parseCloudflareHeadersFile(fs.readFileSync(headersPath, 'utf8'));
+
+    const parseBlockHeaders = (route) => {
+      const map = new Map();
+      for (const line of blocks.get(route) ?? []) {
+        if (line.startsWith('!')) continue;
+        const idx = line.indexOf(':');
+        if (idx === -1) continue;
+        map.set(line.slice(0, idx).trim(), line.slice(idx + 1).trim());
+      }
+      return map;
+    };
+
+    const rootHeaders = parseBlockHeaders('/*');
+    for (const [key, value] of Object.entries(authMod.MAIN_SITE_SECURITY_HEADERS)) {
+      assert.equal(
+        value,
+        rootHeaders.get(key),
+        `MAIN_SITE_SECURITY_HEADERS["${key}"] must match /* in public/_headers`
+      );
+    }
+
+    const expHeaders = parseBlockHeaders('/experiments/*');
+    assert.equal(
+      authMod.EXPERIMENT_SECURITY_HEADERS['Content-Security-Policy'],
+      expHeaders.get('Content-Security-Policy'),
+      'EXPERIMENT_SECURITY_HEADERS CSP must match /experiments/* in public/_headers'
+    );
+    assert.equal(
+      authMod.EXPERIMENT_SECURITY_HEADERS['Referrer-Policy'],
+      expHeaders.get('Referrer-Policy'),
+      'EXPERIMENT_SECURITY_HEADERS Referrer-Policy must match /experiments/* in public/_headers'
+    );
+    for (const inherited of ['X-Content-Type-Options', 'X-Frame-Options', 'Permissions-Policy']) {
+      assert.equal(
+        authMod.EXPERIMENT_SECURITY_HEADERS[inherited],
+        rootHeaders.get(inherited),
+        `EXPERIMENT_SECURITY_HEADERS["${inherited}"] must match inherited /* header`
+      );
+    }
+  } finally {
+    await server.close();
+  }
+});
+
+test('2-device security vault enforces 404 gating, single-use 60s QR pairing, 2-device cap, lock, epoch revoke, and __Host-qor_preview attributes', async () => {
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    root: ROOT,
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+
+  try {
+    const authFn = await server.ssrLoadModule('/functions/_preview-auth.ts');
+    const authLib = await server.ssrLoadModule('/functions/_lib/previewAuth.ts');
+    const qrMod = await server.ssrLoadModule('/functions/_lib/qrSvg.ts');
+
+    const secret = 'vault-enterprise-secret-2026-qor-xyz';
+    const desktopUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36';
+    const iphoneUa = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1';
+
+    const store = new Map();
+    const ttls = new Map();
+    const kv = {
+      async get(key) {
+        return store.has(key) ? store.get(key) : null;
+      },
+      async put(key, value, options) {
+        store.set(key, value);
+        if (options?.expirationTtl !== undefined) {
+          ttls.set(key, options.expirationTtl);
+        }
+      },
+      async delete(key) {
+        store.delete(key);
+      },
+    };
+    const env = { STUDIO_PREVIEW_SECRET: secret, STUDIO_DRAFTS_KV: kv };
+    const next = async () => new Response('next');
+
+    const extractCookiePair = (res, cookieName) => {
+      const setCookies =
+        typeof res.headers.getSetCookie === 'function'
+          ? res.headers.getSetCookie()
+          : [res.headers.get('Set-Cookie')].filter(Boolean);
+      const found = setCookies.find((c) => c.startsWith(`${cookieName}=`));
+      assert.ok(found, `Expected Set-Cookie for ${cookieName}, got: ${setCookies.join(' | ')}`);
+      return found;
+    };
+
+    // 1. Unauthenticated GET & POST to /_preview-auth?panel=1 return 404
+    const unauthPanelGet = await authFn.onRequestGet({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1'),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(unauthPanelGet.status, 404, 'unauthenticated GET panel must return 404');
+
+    const unauthPanelPost = await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=generate_qr',
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(unauthPanelPost.status, 404, 'unauthenticated POST panel must return 404');
+
+    // Cross-origin POST rejected with 403
+    const crossOriginPost = await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://evil.example',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=generate_qr',
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(crossOriginPost.status, 403, 'cross-origin POST must be rejected with 403');
+
+    // 2. Seamless legacy qor_preview -> Slot 1 upgrade to __Host-qor_preview on HTTPS
+    const legacyCookie = await authLib.createLegacyPreviewCookieValue(secret);
+    const upgradeRes = await authFn.onRequestGet({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        headers: {
+          Cookie: `qor_preview=${legacyCookie}`,
+          'User-Agent': desktopUa,
+        },
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(upgradeRes.status, 200, 'legacy cookie should seamlessly upgrade on ?panel=1');
+    const hostCookieHeader = extractCookiePair(upgradeRes, '__Host-qor_preview');
+    assert.match(hostCookieHeader, /HttpOnly/, '__Host-qor_preview must set HttpOnly');
+    assert.match(hostCookieHeader, /Secure/, '__Host-qor_preview must set Secure on HTTPS');
+    assert.match(hostCookieHeader, /SameSite=Lax/, '__Host-qor_preview must set SameSite=Lax');
+    assert.match(hostCookieHeader, /Path=\//, '__Host-qor_preview must set Path=/');
+    assert.doesNotMatch(hostCookieHeader, /Domain=/i, '__Host-qor_preview must never set Domain');
+
+    const laptopCookieValue = hostCookieHeader.split(';')[0];
+
+    // Device-class mismatch: replaying laptop desktop cookie from iPhone UA must fail
+    const stolenCheck = await authLib.verifyPreviewCookie(
+      new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
+        headers: { Cookie: laptopCookieValue, 'User-Agent': iphoneUa },
+      }),
+      env
+    );
+    assert.equal(stolenCheck, false, 'desktop cookie must fail when replayed with mobile User-Agent');
+
+    // Local HTTP dev fallback uses qor_preview without Secure attribute
+    const httpCookie = authLib.buildPreviewSetCookieHeader('v2.1.testdeviceid123456.9999999999.sig', false);
+    assert.ok(httpCookie.startsWith('qor_preview='), 'HTTP dev cookie must use qor_preview');
+    assert.doesNotMatch(httpCookie, /;\s*Secure\b/, 'HTTP dev cookie must omit Secure');
+
+    // 3. Authenticated POST generates 60s one-time offline SVG QR code
+    const genQrRes = await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          Cookie: laptopCookieValue,
+          'User-Agent': desktopUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=generate_qr&next=%2Flab%2F002-light-bender-lab',
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(genQrRes.status, 200);
+    const qrHtml = await genQrRes.text();
+    assert.match(qrHtml, /<svg[^>]+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, 'panel must render inline local SVG QR');
+    assert.doesNotMatch(qrHtml, /chart\.googleapis|api\.qrserver|quickchart/i, 'panel must never use external QR APIs');
+
+    const pairKeys = [...store.keys()].filter((k) => k.startsWith('_auth/pair/'));
+    assert.equal(pairKeys.length, 1, 'exactly one pair token should be written to KV');
+    assert.equal(ttls.get(pairKeys[0]), 60, 'pair token must use 60-second KV TTL');
+    const pairToken = pairKeys[0].slice('_auth/pair/'.length);
+
+    // Sanity-check standalone QR matrix finder pattern + dark module
+    const matrix = qrMod.buildQrMatrix(`https://qor-lab.pages.dev/_preview-auth?pair=${pairToken}`);
+    assert.ok(matrix.size >= 21, 'QR matrix must be at least Version 1 (21x21)');
+    assert.equal(matrix.modules[0], 1, 'top-left finder corner must be dark');
+    assert.equal(matrix.modules[(matrix.size - 8) * matrix.size + 8], 1, 'QR dark module must be set');
+
+    // First scan on iPhone enrolls Slot 2, deletes pair token, issues __Host-qor_preview
+    const firstPairRes = await authFn.onRequestGet({
+      request: new Request(
+        `https://qor-lab.pages.dev/_preview-auth?pair=${pairToken}&next=%2Flab%2F002-light-bender-lab`,
+        { headers: { 'User-Agent': iphoneUa } }
+      ),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(firstPairRes.status, 302, 'first pair token use must redirect');
+    assert.equal(firstPairRes.headers.get('Location'), '/lab/002-light-bender-lab');
+    assert.equal(store.has(pairKeys[0]), false, 'pair token must be deleted immediately on first use');
+    const iphoneCookieHeader = extractCookiePair(firstPairRes, '__Host-qor_preview');
+    const iphoneCookieValue = iphoneCookieHeader.split(';')[0];
+
+    // Second use of the same pair token -> 404
+    const secondPairRes = await authFn.onRequestGet({
+      request: new Request(`https://qor-lab.pages.dev/_preview-auth?pair=${pairToken}`, {
+        headers: { 'User-Agent': iphoneUa },
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(secondPairRes.status, 404, 'reused pair token must return 404');
+
+    // 4. 2-device cap rejects 3rd device enrollment
+    const thirdDeviceRes = await authFn.onRequestGet({
+      request: new Request(`https://qor-lab.pages.dev/_preview-auth?key=${secret}`, {
+        headers: { 'User-Agent': desktopUa },
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(thirdDeviceRes.status, 403, '3rd device enrollment must be rejected when 2 slots are occupied');
+
+    // Lock enrollment blocks pairing even after freeing a slot
+    const vaultAfter2 = JSON.parse(store.get('_auth/devices.json'));
+    const iphoneId = vaultAfter2.devices[1].id;
+    await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          Cookie: laptopCookieValue,
+          'User-Agent': desktopUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `action=revoke_device&deviceId=${encodeURIComponent(iphoneId)}`,
+      }),
+      params: {},
+      env,
+      next,
+    });
+    // iPhone cookie is now invalid after revoke
+    assert.equal(
+      await authLib.verifyPreviewCookie(
+        new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
+          headers: { Cookie: iphoneCookieValue, 'User-Agent': iphoneUa },
+        }),
+        env
+      ),
+      false,
+      'revoked device cookie must be rejected'
+    );
+
+    // Toggle lock ON
+    await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          Cookie: laptopCookieValue,
+          'User-Agent': desktopUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=toggle_lock',
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(JSON.parse(store.get('_auth/devices.json')).enrollmentLocked, true);
+
+    const lockedEnrollRes = await authFn.onRequestGet({
+      request: new Request(`https://qor-lab.pages.dev/_preview-auth?key=${secret}`, {
+        headers: { 'User-Agent': iphoneUa },
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(lockedEnrollRes.status, 403, 'locked vault must reject new enrollment even with free slot');
+
+    // 5. Global epoch revocation invalidates all active cookies immediately
+    const revokeAllRes = await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          Cookie: laptopCookieValue,
+          'User-Agent': desktopUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: 'action=revoke_all',
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(revokeAllRes.status, 303);
+    assert.equal(JSON.parse(store.get('_auth/devices.json')).epoch, 2, 'revoke_all must increment global epoch');
+
+    const afterRevokeAll = await authLib.verifyPreviewCookie(
+      new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
+        headers: { Cookie: laptopCookieValue, 'User-Agent': desktopUa },
+      }),
+      env
+    );
+    assert.equal(afterRevokeAll, false, 'bumping epoch must invalidate all existing device cookies');
+  } finally {
+    await server.close();
+  }
 });

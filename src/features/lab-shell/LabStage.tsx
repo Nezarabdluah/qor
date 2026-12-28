@@ -45,6 +45,7 @@ import {
   DEFAULT_BLACK_HOLE_PARAMS,
 } from '../../experiments/blackHole/tourScript';
 import { CreatorBar } from '../creator-studio/CreatorBar';
+import { ReelsSafeZoneOverlay } from '../creator-studio/ReelsSafeZoneOverlay';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import { AstrophysicsHud } from './AstrophysicsHud';
 import { ControlDrawer, PhysicsDemoId } from './ControlDrawer';
@@ -53,6 +54,7 @@ interface Props {
   lang: Language;
   cinemaMode: boolean;
   creatorMode: boolean;
+  previewAuthorized?: boolean;
   onBackToGallery: () => void;
   onSelectExperiment: (experimentId: string) => void;
   onToggleCinema: (next: boolean) => void;
@@ -92,6 +94,7 @@ export const LabStage: React.FC<Props> = ({
   lang,
   cinemaMode,
   creatorMode,
+  previewAuthorized = false,
   onBackToGallery,
   onSelectExperiment,
   onToggleCinema,
@@ -105,6 +108,7 @@ export const LabStage: React.FC<Props> = ({
   const [params, setParams] = useState<BlackHoleParams>(() => parseInitialParams());
   const [qualityMode, setQualityMode] = useState<QualityMode>('auto');
   const [aspectFrame, setAspectFrame] = useState<AspectFrame>('full');
+  const [showSafeZone, setShowSafeZone] = useState(false);
   const [isPaused, setIsPaused] = useState(false);
   const [controlsOpen, setControlsOpen] = useState(false);
   const [interactionMode, setInteractionMode] =
@@ -539,9 +543,12 @@ export const LabStage: React.FC<Props> = ({
           lang={lang}
           telemetry={telemetry}
           aspectFrame={aspectFrame}
+          showSafeZone={showSafeZone}
+          previewAuthorized={previewAuthorized}
           isRecording={isRecording}
           recordingSec={recordingSec}
           onChangeAspect={setAspectFrame}
+          onToggleSafeZone={() => setShowSafeZone((s) => !s)}
           onToggleRecord={handleToggleRecordVideo}
           onScreenshot={handleScreenshot}
           onEnterCinema={() => onToggleCinema(true)}
@@ -565,6 +572,10 @@ export const LabStage: React.FC<Props> = ({
 
           {snapshotFlash && (
             <div className="pointer-events-none absolute inset-0 bg-white/25 transition-opacity duration-200" />
+          )}
+
+          {creatorMode && aspectFrame === '9:16' && showSafeZone && !cinemaMode && (
+            <ReelsSafeZoneOverlay />
           )}
 
           {/* Minimal Top-Start Back + Title with Scrim for Constant Readability */}

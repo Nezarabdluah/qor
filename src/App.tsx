@@ -312,6 +312,7 @@ export default function App() {
               lang={lang}
               experiment={activeExperiment}
               previewDraftPath={previewDraftPath}
+              previewAuthorized={previewAuthorized}
               localPreview={localHtmlPreview}
               cinemaMode={cinemaMode}
               creatorMode={creatorMode}
@@ -326,6 +327,7 @@ export default function App() {
               lang={lang}
               cinemaMode={cinemaMode}
               creatorMode={creatorMode}
+              previewAuthorized={previewAuthorized}
               onBackToGallery={() => navigate('gallery')}
               onSelectExperiment={openExperiment}
               onToggleCinema={setCinemaMode}
