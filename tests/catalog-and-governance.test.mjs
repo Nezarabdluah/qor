@@ -317,3 +317,152 @@ test('Cloudflare Pages Functions enforce secret preview auth and Dynamic OG secu
   assert.match(labFn, /MAIN_SITE_SECURITY_HEADERS/, 'lab OG function must preserve strict main CSP');
   assert.match(labFn, /HTMLRewriter/, 'lab OG function must rewrite OG metadata cleanly');
 });
+
+test('preview-drafts enforces cookie auth, optional KV overlay injection, and kill-switch while /experiments/* stays clean', async () => {
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    root: ROOT,
+    server: { middlewareMode: true },
+    appType: 'custom',
+    logLevel: 'silent',
+  });
+
+  try {
+    const draftMod = await server.ssrLoadModule('/functions/preview-drafts/[id].ts');
+    const authMod = await server.ssrLoadModule('/functions/_lib/previewAuth.ts');
+
+    const secret = 'test-preview-secret-key-32-chars-min';
+    const validCookie = await authMod.createPreviewCookieValue(secret);
+    const sampleHtml = '<!doctype html><html><body><canvas id="c"></canvas></body></html>';
+    const sampleProfile = JSON.stringify({
+      schema: 'qor-cinema-profile/v1',
+      experimentId: '002-light-bender-lab',
+      note: '</script><script>alert(1)</script>',
+    });
+    const sampleDirector = 'window.__DIRECTOR_RAN__ = true;';
+
+    // 1. Unauthenticated request -> 404 with zero KV reads
+    let kvReadsUnauth = 0;
+    const unauthRes = await draftMod.onRequestGet({
+      request: new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab'),
+      params: { id: '002-light-bender-lab' },
+      env: {
+        STUDIO_PREVIEW_SECRET: secret,
+        STUDIO_DRAFTS_KV: {
+          async get() {
+            kvReadsUnauth += 1;
+            return sampleHtml;
+          },
+        },
+      },
+      next: async () => new Response('next'),
+    });
+    assert.equal(unauthRes.status, 404, 'unauthenticated /preview-drafts/* must return 404');
+    assert.equal(kvReadsUnauth, 0, 'unauthenticated request must never touch KV');
+
+    // 2. Authorized request with kill-switch (no _studio/director.js in KV) -> untouched HTML
+    const killSwitchKv = new Map([
+      ['drafts/002-light-bender-lab.html', sampleHtml],
+      ['_studio/profiles/002-light-bender-lab.json', sampleProfile],
+    ]);
+    const killSwitchRes = await draftMod.onRequestGet({
+      request: new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
+        headers: { Cookie: `${authMod.PREVIEW_COOKIE_NAME}=${validCookie}` },
+      }),
+      params: { id: '002-light-bender-lab' },
+      env: {
+        STUDIO_PREVIEW_SECRET: secret,
+        STUDIO_DRAFTS_KV: {
+          async get(key) {
+            return killSwitchKv.get(key) ?? null;
+          },
+        },
+      },
+      next: async () => new Response('next'),
+    });
+    assert.equal(killSwitchRes.status, 200);
+    assert.equal(await killSwitchRes.text(), sampleHtml, 'kill-switch must leave draft HTML byte-for-byte untouched');
+
+    // 3. Authorized request with _studio/director.js + profile in KV -> safely injected before </body>
+    const activeKv = new Map([
+      ['drafts/002-light-bender-lab.html', sampleHtml],
+      ['_studio/director.js', sampleDirector],
+      ['_studio/profiles/002-light-bender-lab.json', sampleProfile],
+    ]);
+    const activeRes = await draftMod.onRequestGet({
+      request: new Request('https://qor-lab.pages.dev/preview-drafts/002-light-bender-lab', {
+        headers: { Cookie: `${authMod.PREVIEW_COOKIE_NAME}=${validCookie}` },
+      }),
+      params: { id: '002-light-bender-lab' },
+      env: {
+        STUDIO_PREVIEW_SECRET: secret,
+        STUDIO_DRAFTS_KV: {
+          async get(key) {
+            return activeKv.get(key) ?? null;
+          },
+        },
+      },
+      next: async () => new Response('next'),
+    });
+    assert.equal(activeRes.status, 200);
+    assert.equal(activeRes.headers.get('Cache-Control'), 'private, no-store');
+    const body = await activeRes.text();
+    assert.match(body, /window\.__QOR_CINEMA_PROFILE__=/, 'must inject cinema profile when director.js is active');
+    assert.match(body, /window\.__DIRECTOR_RAN__ = true;/, 'must inject inline director script');
+    assert.ok(
+      body.indexOf('window.__DIRECTOR_RAN__') < body.lastIndexOf('</body>'),
+      'overlay script must be injected before </body>'
+    );
+    assert.doesNotMatch(
+      body,
+      /<\/script><script>alert\(1\)<\/script>/,
+      'inline JSON serialization must escape </script> sequences'
+    );
+  } finally {
+    await server.close();
+  }
+
+  // 4. Verify public /experiments/* has zero studio injection footprint
+  const publicExperimentsDir = path.join(ROOT, 'public', 'experiments');
+  if (fs.existsSync(publicExperimentsDir)) {
+    const stack = [publicExperimentsDir];
+    while (stack.length) {
+      const dir = stack.pop();
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          stack.push(full);
+        } else if (entry.name.toLowerCase().endsWith('.html')) {
+          const html = fs.readFileSync(full, 'utf8');
+          assert.doesNotMatch(
+            html,
+            /__QOR_CINEMA_PROFILE__|_studio\/director\.js/,
+            `public experiment ${entry.name} must remain completely clean of studio code`
+          );
+        }
+      }
+    }
+  }
+
+  // 5. Verify public-safe QOR Ecosystem Contract documentation
+  const contractPath = path.join(ROOT, 'docs', 'QOR-ECOSYSTEM-CONTRACT.md');
+  assert.ok(fs.existsSync(contractPath), 'docs/QOR-ECOSYSTEM-CONTRACT.md must exist');
+  const contractText = fs.readFileSync(contractPath, 'utf8');
+  for (const attr of [
+    'data-qor-stage',
+    'data-qor-stage-mode',
+    'data-qor-start',
+    'data-qor-hook',
+    'data-qor-control',
+    'data-qor-range',
+    'data-qor-drawer-toggle',
+    'data-qor-danger',
+  ]) {
+    assert.ok(contractText.includes(attr), `contract doc must document ${attr}`);
+  }
+  assert.doesNotMatch(
+    contractText,
+    /\bCloudflare KV\b|\bSTUDIO_DRAFTS_KV\b|_studio\/|private vault/i,
+    'public contract doc must not mention KV storage or private infrastructure'
+  );
+});

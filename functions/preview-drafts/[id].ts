@@ -5,6 +5,68 @@ import {
 } from '../_lib/previewAuth';
 
 const ID_PATTERN = /^\d{3,4}-[a-z0-9-]+$/;
+const STUDIO_DIRECTOR_KV_KEY = '_studio/director.js';
+
+function serializeInlineJson(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+function injectBeforeBodyClose(html: string, snippet: string): string {
+  const closeIdx = html.toLowerCase().lastIndexOf('</body>');
+  if (closeIdx === -1) {
+    return `${html}${snippet}`;
+  }
+  return `${html.slice(0, closeIdx)}${snippet}${html.slice(closeIdx)}`;
+}
+
+async function maybeInjectStudioOverlay(
+  id: string,
+  html: string,
+  env: PagesContext['env']
+): Promise<string> {
+  if (!env.STUDIO_DRAFTS_KV) return html;
+
+  let directorScript: string | null = null;
+  try {
+    directorScript = await env.STUDIO_DRAFTS_KV.get(STUDIO_DIRECTOR_KV_KEY, 'text');
+  } catch {
+    return html;
+  }
+
+  // Instant kill-switch: removing _studio/director.js leaves zero footprint
+  if (!directorScript || !directorScript.trim()) {
+    return html;
+  }
+
+  let parsedProfile: Record<string, unknown> | null = null;
+  try {
+    const rawProfile = await env.STUDIO_DRAFTS_KV.get(
+      `_studio/profiles/${id}.json`,
+      'text'
+    );
+    if (rawProfile && rawProfile.trim()) {
+      const candidate: unknown = JSON.parse(rawProfile);
+      if (candidate && typeof candidate === 'object' && !Array.isArray(candidate)) {
+        parsedProfile = candidate as Record<string, unknown>;
+      }
+    }
+  } catch {
+    parsedProfile = null;
+  }
+
+  const profileLine = parsedProfile
+    ? `window.__QOR_CINEMA_PROFILE__=${serializeInlineJson(parsedProfile)};\n`
+    : '';
+  const safeDirectorScript = directorScript.replace(/<\/script/gi, '<\\/script');
+  const snippet = `\n<script>\n${profileLine}${safeDirectorScript}\n</script>\n`;
+
+  return injectBeforeBodyClose(html, snippet);
+}
 
 async function loadDraftHtml(
   id: string,
@@ -72,7 +134,9 @@ export async function onRequestGet(
     );
   }
 
-  return new Response(html, {
+  const finalHtml = await maybeInjectStudioOverlay(id, html, context.env);
+
+  return new Response(finalHtml, {
     status: 200,
     headers: {
       ...EXPERIMENT_SECURITY_HEADERS,
