@@ -8,31 +8,29 @@ import {
   ChevronRight,
   Download,
   Eye,
-  EyeOff,
-  FolderOpen,
   Maximize2,
   Minimize2,
   Play,
   RotateCcw,
   Share2,
-  Smartphone,
-  X,
 } from 'lucide-react';
 import { getExperimentSourceUrl } from '../../config/site';
 import { Button } from '../../design-system/Button';
-import { SegmentedControl } from '../../design-system/SegmentedControl';
 import {
   AspectFrame,
   ExperimentRecord,
   Language,
   getAdjacentLiveExperiments,
 } from '../../domain/experiments';
+import { CreatorBar } from '../creator-studio/CreatorBar';
+import { ReelsSafeZoneOverlay } from '../creator-studio/ReelsSafeZoneOverlay';
 import { copyTextToClipboard } from '../../utils/clipboard';
 
 interface Props {
   lang: Language;
   experiment?: ExperimentRecord;
   previewDraftPath?: string;
+  previewAuthorized?: boolean;
   localPreview?: { name: string; htmlContent: string } | null;
   cinemaMode: boolean;
   creatorMode: boolean;
@@ -49,6 +47,7 @@ export const HtmlExperimentStage: React.FC<Props> = ({
   lang,
   experiment,
   previewDraftPath,
+  previewAuthorized = false,
   localPreview,
   cinemaMode,
   creatorMode,
@@ -61,7 +60,6 @@ export const HtmlExperimentStage: React.FC<Props> = ({
   const isAr = lang === 'ar';
   const stageRef = useRef<HTMLDivElement | null>(null);
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const studioBridgeReadyRef = useRef(false);
   const studioRenderIdRef = useRef(0);
   const [aspectFrame, setAspectFrame] = useState<AspectFrame>('full');
@@ -245,14 +243,6 @@ export const HtmlExperimentStage: React.FC<Props> = ({
     }
   };
 
-  const handleLocalFileSwap = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const text = await file.text();
-    onLoadLocalHtml(file.name, text);
-    e.target.value = '';
-  };
-
   const frameWrapperClass =
     aspectFrame === '9:16'
       ? 'h-full aspect-[9/16] max-w-full mx-auto border-x border-white/[0.22]'
@@ -268,76 +258,27 @@ export const HtmlExperimentStage: React.FC<Props> = ({
         cinemaMode || isFullscreen ? 'h-[100dvh]' : 'h-[calc(100dvh-56px)]'
       }`}
     >
-      {/* Hidden Creator Capture Bar */}
+      {/* Unified Creator Capture Bar */}
       {creatorMode && !cinemaMode && (
-        <div className="z-20 border-b border-white/[0.12] bg-[#0B0B0F]/95 backdrop-blur-md px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3 text-xs">
-            <span className="font-semibold text-white">
-              {localPreview
-                ? isAr
-                  ? 'معاينة وتصوير ملف محلي (خاص)'
-                  : 'Local HTML Studio Preview'
-                : isAr
-                  ? 'وضع المبدع (خاص)'
-                  : 'Creator Studio'}
-            </span>
-            <span className="text-zinc-600" aria-hidden="true">·</span>
-            <span className="font-mono-tabular text-zinc-400 truncate max-w-[220px]">
-              {title}
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".html,text/html"
-              className="hidden"
-              onChange={handleLocalFileSwap}
-            />
-            <Button
-              variant="secondary"
-              size="sm"
-              onClick={() => fileInputRef.current?.click()}
-            >
-              <FolderOpen className="w-3.5 h-3.5 text-zinc-200" />
-              <span>{isAr ? 'تحميل ملف .html' : 'Test Local .html'}</span>
-            </Button>
-            <SegmentedControl
-              value={aspectFrame}
-              onChange={setAspectFrame}
-              ariaLabel="Aspect Frame"
-              options={[
-                { value: 'full', label: 'Full' },
-                { value: '16:9', label: '16:9' },
-                { value: '9:16', label: '9:16' },
-              ]}
-            />
-            {aspectFrame === '9:16' && (
-              <Button
-                variant={showSafeZone ? 'primary' : 'secondary'}
-                size="sm"
-                onClick={() => setShowSafeZone((s) => !s)}
-                title={isAr ? 'إظهار حدود أزرار ريلز وشورتس' : 'Toggle Reels / Shorts safe-zone guide'}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>{isAr ? 'دليل ريلز' : 'Safe Zone'}</span>
-              </Button>
-            )}
-            <Button variant="secondary" size="sm" onClick={() => onToggleCinema(true)}>
-              <EyeOff className="w-3.5 h-3.5" />
-              <span>{isAr ? 'تصوير نظيف (H)' : 'Cinema (H)'}</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onExitCreatorMode}
-              aria-label="Exit Creator Studio"
-            >
-              <X className="w-4 h-4" />
-            </Button>
-          </div>
-        </div>
+        <CreatorBar
+          lang={lang}
+          modeLabel={
+            localPreview
+              ? isAr
+                ? 'معاينة وتصوير ملف محلي (خاص)'
+                : 'Local HTML Studio Preview'
+              : undefined
+          }
+          subtitle={title}
+          aspectFrame={aspectFrame}
+          showSafeZone={showSafeZone}
+          previewAuthorized={previewAuthorized}
+          onChangeAspect={setAspectFrame}
+          onToggleSafeZone={() => setShowSafeZone((s) => !s)}
+          onEnterCinema={() => onToggleCinema(true)}
+          onLoadLocalHtml={onLoadLocalHtml}
+          onExit={onExitCreatorMode}
+        />
       )}
 
       {/* Clean Minimal Top Strip for Published HTML Experiment */}
@@ -473,6 +414,17 @@ export const HtmlExperimentStage: React.FC<Props> = ({
               </a>
             )}
 
+            {previewAuthorized && !creatorMode && !localPreview && (
+              <a
+                href="/_preview-auth?panel=1"
+                aria-label={isAr ? 'إدارة الأجهزة والاقتران' : 'Device Vault & QR Pairing'}
+                title={isAr ? 'إدارة الأجهزة والاقتران (QR)' : 'Device Vault & QR Pairing'}
+                className="inline-flex items-center justify-center px-2 py-1.5 rounded-lg bg-[#121218] border border-white/[0.11] text-xs font-medium text-zinc-200 hover:text-white hover:border-white/[0.24] transition-colors"
+              >
+                <span aria-hidden="true">📱</span>
+              </a>
+            )}
+
             {experiment && !localPreview && !safePreviewDraftPath && (
               <a
                 href={getExperimentSourceUrl(experiment.id)}
@@ -513,20 +465,7 @@ export const HtmlExperimentStage: React.FC<Props> = ({
           />
 
           {creatorMode && aspectFrame === '9:16' && showSafeZone && !cinemaMode && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0 z-10 border-2 border-dashed border-white/20"
-            >
-              <div className="absolute inset-x-0 top-0 h-[12%] bg-red-500/10 border-b border-dashed border-red-400/35 flex items-end justify-center pb-1 text-[10px] font-mono-tabular text-red-200/80">
-                TOP UI / STATUS
-              </div>
-              <div className="absolute right-0 top-[42%] bottom-[22%] w-[18%] bg-red-500/10 border-s border-y border-dashed border-red-400/35 flex items-center justify-center text-[9px] font-mono-tabular text-red-200/80">
-                ICONS
-              </div>
-              <div className="absolute inset-x-0 bottom-0 h-[22%] bg-red-500/10 border-t border-dashed border-red-400/35 flex items-start justify-center pt-1 text-[10px] font-mono-tabular text-red-200/80">
-                CAPTION / REELS SAFE ZONE
-              </div>
-            </div>
+            <ReelsSafeZoneOverlay />
           )}
 
           {cinemaMode && (

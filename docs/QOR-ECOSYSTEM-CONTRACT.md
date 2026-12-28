@@ -28,6 +28,7 @@ To make every future experiment **immediately discoverable** by automated QA har
 | `data-qor-control` | Safe interactive showcase controls | `"preset"` \| `"slider"` \| `"toggle"` \| `"tab"` \| `"select"` \| `"action"` | Marks controls that are safe to exercise during automated showcases and smoke tests. |
 | `data-qor-range` | Optional on `<input type="range">` | `"min,max"` (e.g. `"90,240"`) | Optional visually pleasing sweet-spot bounds inside the slider's full `min`–`max` range (avoids extreme or blank edge states). |
 | `data-qor-drawer-toggle` | Mobile panel / control drawer open-close button | *(boolean attribute)* | Allows responsive mobile harnesses (`390×844`) to reveal and collapse stacked control drawers cleanly. |
+| `data-qor-lang` | Language switch button (AR ↔ EN) | `"toggle"` \| `"ar"` \| `"en"` | Identifies the experiment's language switcher for pre-session locale synchronization. **Always combine with `data-qor-danger`** so automated walkthroughs never flip language mid-run. |
 | `data-qor-danger` | Disruptive or destructive controls | *(boolean attribute)* | Strictly excludes the element from automated interaction. **Must** be placed on Reset, Clear, Delete, Language Toggle, Sound Mute, Save/Export, Open File (`<input type="file">`), Snapshot Download, Fullscreen, and Help/Modal triggers. |
 
 ---
@@ -45,7 +46,7 @@ To make every future experiment **immediately discoverable** by automated QA har
 <body>
   <header>
     <button id="btn-sound" data-qor-danger>🔇</button>
-    <button id="btn-lang" data-qor-danger>EN</button>
+    <button id="btn-lang" data-qor-lang="toggle" data-qor-danger>EN</button>
     <button id="btn-reset" data-qor-danger>Reset</button>
     <button id="btn-drawer" data-qor-drawer-toggle aria-label="Controls">☰</button>
   </header>
@@ -92,6 +93,11 @@ Every standalone experiment submitted for Season 02+ should satisfy both the **Q
 1. **Single self-contained HTML file** (`≤ 2 MB`), lowercase ASCII ID (`NNN-kebab-case`).
 2. **External scripts restricted** to the allow-listed HTTPS CDNs (`cdn.jsdelivr.net`, `unpkg.com`, `cdnjs.cloudflare.com`, `esm.sh`) or bundled inline for 100% offline reliability.
 3. **Viewport resilience:** Use `min-height: 100vh; min-height: 100dvh;` and verify zero horizontal overflow on both Desktop (`1440×900`) and Mobile Portrait (`390×844`).
-4. **Bilingual parity:** Arabic (`lang="ar" dir="rtl"`) and English (`lang="en" dir="ltr"`) support.
+4. **Bilingual auto-initialization (`navigator.language` & `?lang=ar|en`):**
+   - On startup, every Season 02+ experiment **must** resolve its initial language in this exact priority order:
+     1. Explicit URL query parameter `?lang=ar` or `?lang=en`.
+     2. Browser locale via `navigator.language` (`/^ar\b/i.test(navigator.language || '') ? 'ar' : 'en'`).
+   - Immediately sync `document.documentElement.lang` (`"ar"` or `"en"`) and `document.documentElement.dir` (`"rtl"` or `"ltr"`).
+   - Mark the language switcher button with both `data-qor-lang="toggle"` and `data-qor-danger`.
 5. **Security hygiene:** Never access `window.top.location`, `window.parent.location`, `document.cookie`, or parent storage; never embed API keys or tokens.
-6. **Semantic tagging:** Annotate the primary stage (`data-qor-stage="primary"`), at least one signature hook (`data-qor-hook="1"`), safe showcase controls (`data-qor-control`), and all disruptive controls (`data-qor-danger`).
+6. **Semantic tagging:** Annotate the primary stage (`data-qor-stage="primary"`), at least one signature hook (`data-qor-hook="1"`), safe showcase controls (`data-qor-control`), language toggle (`data-qor-lang`), and all disruptive controls (`data-qor-danger`).
