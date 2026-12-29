@@ -81,7 +81,7 @@ export const PREVIEW_TTL_SECONDS = 14 * 24 * 60 * 60; // 14 days
 export const DEVICES_KV_KEY = '_auth/devices.json';
 export const PAIR_KV_PREFIX = '_auth/pair/';
 export const MAX_ENROLLED_DEVICES = 2;
-export const PAIR_TTL_SECONDS = 60;
+export const PAIR_TTL_SECONDS = 180;
 
 export const MAIN_SITE_SECURITY_HEADERS: Record<string, string> = {
   'X-Content-Type-Options': 'nosniff',

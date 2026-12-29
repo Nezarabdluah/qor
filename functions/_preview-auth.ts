@@ -77,6 +77,7 @@ interface PanelRenderOptions {
   currentDeviceId?: string;
   notice?: string;
   error?: string;
+  pairUrl?: string;
   qrSvg?: string;
   qrExpiresSec?: number;
   nextPath?: string;
@@ -88,6 +89,7 @@ function renderDeviceVaultPanel(opts: PanelRenderOptions): string {
     currentDeviceId,
     notice,
     error,
+    pairUrl,
     qrSvg,
     qrExpiresSec = PAIR_TTL_SECONDS,
     nextPath = '/lab/002-light-bender-lab',
@@ -309,15 +311,62 @@ function renderDeviceVaultPanel(opts: PanelRenderOptions): string {
       border-color: rgba(239,68,68,0.35);
       color: #fca5a5;
     }
+    .pair-link-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 16px;
+      border-radius: 14px;
+      background: #111118;
+      border: 1px solid rgba(52,211,153,0.35);
+    }
+    .pair-link-label {
+      font-size: 12px;
+      font-weight: 600;
+      color: #a7f3d0;
+    }
+    .pair-url-code {
+      display: block;
+      width: 100%;
+      padding: 11px 12px;
+      border-radius: 10px;
+      background: #050507;
+      border: 1px solid rgba(255,255,255,0.18);
+      color: #fafafa;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      line-height: 1.5;
+      word-break: break-all;
+      user-select: all;
+      -webkit-user-select: all;
+    }
+    .pair-note {
+      font-size: 12px;
+      color: #a1a1aa;
+      line-height: 1.6;
+    }
+    .qr-details {
+      margin-top: 4px;
+      border-top: 1px solid rgba(255,255,255,0.08);
+      padding-top: 10px;
+    }
+    .qr-details summary {
+      cursor: pointer;
+      font-size: 12px;
+      color: #a1a1aa;
+      list-style: none;
+    }
+    .qr-details summary:hover { color: #fafafa; }
     .qr-box {
+      margin-top: 12px;
       display: flex;
       flex-direction: column;
       align-items: center;
       gap: 12px;
-      padding: 18px;
-      border-radius: 14px;
-      background: #111118;
-      border: 1px solid rgba(255,255,255,0.14);
+      padding: 14px;
+      border-radius: 12px;
+      background: #0b0b0f;
+      border: 1px solid rgba(255,255,255,0.1);
       text-align: center;
     }
     .qr-frame {
@@ -325,12 +374,6 @@ function renderDeviceVaultPanel(opts: PanelRenderOptions): string {
       border-radius: 12px;
       background: #ffffff;
       display: inline-flex;
-    }
-    .qr-note {
-      font-size: 12px;
-      color: #a1a1aa;
-      max-width: 420px;
-      line-height: 1.5;
     }
     .footer-links {
       display: flex;
@@ -369,18 +412,29 @@ function renderDeviceVaultPanel(opts: PanelRenderOptions): string {
 
     <section class="card">
       <h2>
-        <span>60-Second One-Time QR Pairing</span>
-        <span class="pill">Offline SVG · Single-Use</span>
+        <span>One-Time Pairing Link</span>
+        <span class="pill">Single-Use · ${Math.round(qrExpiresSec / 60)} min · Bot-Safe</span>
       </h2>
 
       ${
-        qrSvg
-          ? `<div class="qr-box">
-              <div class="qr-frame">${qrSvg}</div>
-              <div class="qr-note">
-                Scan with your phone camera within <strong>${qrExpiresSec} seconds</strong>.
-                This token is deleted from KV immediately on first scan and never exposes your master secret.
+        pairUrl
+          ? `<div class="pair-link-box">
+              <div class="pair-link-label">🔗 Copy &amp; open this link on your iPhone (click link to select all):</div>
+              <code class="pair-url-code">${escapeHtml(pairUrl)}</code>
+              <div class="pair-note">
+                Valid for <strong>${Math.round(qrExpiresSec / 60)} minutes</strong> and <strong>single-use only</strong>.
+                Safe to send via WhatsApp / Telegram Saved Messages — link preview bots cannot consume it until you tap <strong>Pair This Device</strong> on your phone.
               </div>
+              ${
+                qrSvg
+                  ? `<details class="qr-details">
+                      <summary>▸ Optional: Show Offline QR Code</summary>
+                      <div class="qr-box">
+                        <div class="qr-frame">${qrSvg}</div>
+                      </div>
+                    </details>`
+                  : ''
+              }
             </div>`
           : ''
       }
@@ -390,7 +444,7 @@ function renderDeviceVaultPanel(opts: PanelRenderOptions): string {
           <input type="hidden" name="action" value="generate_qr" />
           <input type="hidden" name="next" value="${escapeHtml(nextPath)}" />
           <button type="submit" class="btn primary" ${canEnrollMore ? '' : 'disabled'}>
-            📱 Generate 60s One-Time QR
+            🔗 Generate One-Time Pairing Link (${Math.round(qrExpiresSec / 60)} min)
           </button>
         </form>
 
@@ -414,6 +468,111 @@ function renderDeviceVaultPanel(opts: PanelRenderOptions): string {
       <a href="${escapeHtml(nextPath)}">← Return to Lab</a>
       <a href="/_preview-auth?logout=1">Sign Out This Device</a>
     </div>
+  </main>
+</body>
+</html>`;
+}
+
+function renderPairConfirmPage(
+  pairToken: string,
+  nextPath: string,
+  deviceLabel: string
+): string {
+  return `<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>QOR — تفعيل الجهاز</title>
+  <style>
+    :root { color-scheme: dark; }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      min-height: 100dvh;
+      background: #050507;
+      color: #fafafa;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+      display: grid;
+      place-items: center;
+      padding: 20px;
+    }
+    .card {
+      width: 100%;
+      max-width: 420px;
+      background: #0b0b0f;
+      border: 1px solid rgba(255,255,255,0.14);
+      border-radius: 20px;
+      padding: 24px 20px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      box-shadow: 0 24px 64px rgba(0,0,0,0.65);
+    }
+    .brand {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.18em;
+      color: #a1a1aa;
+    }
+    h1 {
+      margin: 0;
+      font-size: 20px;
+      font-weight: 700;
+      color: #fafafa;
+    }
+    p {
+      margin: 0;
+      font-size: 14px;
+      line-height: 1.65;
+      color: #a1a1aa;
+    }
+    .device-pill {
+      display: inline-block;
+      margin: 0 auto;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: rgba(255,255,255,0.07);
+      border: 1px solid rgba(255,255,255,0.14);
+      font-size: 12px;
+      font-weight: 600;
+      color: #e4e4e7;
+    }
+    .btn {
+      width: 100%;
+      appearance: none;
+      border: 0;
+      border-radius: 14px;
+      padding: 14px 18px;
+      font: 700 15px/1.2 inherit;
+      background: #fafafa;
+      color: #050507;
+      cursor: pointer;
+    }
+    .btn:active { transform: scale(0.98); }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">QOR · DEVICE VAULT</div>
+    <h1>تفعيل استوديو المعاينة</h1>
+    <div class="device-pill">📱 ${escapeHtml(deviceLabel)}</div>
+    <p>
+      اضغط الزر بالأسفل لربط هذا الجهاز بخزينة QOR الخاصة بك لمرة واحدة فقط.
+      سيُحذف هذا الرابط نهائياً فور التفعيل.
+    </p>
+    <p style="font-size:12px;color:#fcd34d">
+      💡 تأكد أنك فاتح الرابط في متصفح Safari أو Chrome (وليس المتصفح الداخلي لواتساب/تيليجرام) حتى يبقى التفعيل محفوظاً.
+    </p>
+    <form method="POST" action="/_preview-auth">
+      <input type="hidden" name="action" value="redeem_pair" />
+      <input type="hidden" name="pair" value="${escapeHtml(pairToken)}" />
+      <input type="hidden" name="next" value="${escapeHtml(nextPath)}" />
+      <button type="submit" class="btn">✅ تفعيل هذا الجهاز الآن · Pair Device</button>
+    </form>
   </main>
 </body>
 </html>`;
@@ -523,7 +682,8 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     );
   }
 
-  // 3. 60-Second Single-Use QR Pairing (/_preview-auth?pair=<token>)
+  // 3. Bot-Safe Single-Use Pairing Link Landing Page (/_preview-auth?pair=<token>)
+  // Does NOT consume token on GET so WhatsApp/Telegram/iMessage link previews never burn it.
   const pairToken = url.searchParams.get('pair')?.trim() ?? '';
   if (pairToken) {
     const kv = context.env.STUDIO_DRAFTS_KV;
@@ -537,11 +697,6 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       return notFoundResponse();
     }
 
-    // Enforce strict single-use: delete immediately before any further validation
-    if (kv.delete) {
-      await kv.delete(kvKey);
-    }
-
     let ticket: PairTicketRecord | null = null;
     try {
       const parsed: unknown = JSON.parse(rawTicket);
@@ -553,6 +708,7 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
     }
 
     if (!ticket || !Number.isFinite(ticket.expiresAt) || Date.now() > ticket.expiresAt) {
+      if (kv.delete) await kv.delete(kvKey);
       return notFoundResponse();
     }
 
@@ -561,31 +717,29 @@ export async function onRequestGet(context: PagesContext): Promise<Response> {
       return notFoundResponse();
     }
 
-    const enrolled = await enrollNewDevice(context.request, context.env, vault);
-    if (!enrolled) {
+    const activeDevices = vault.devices.filter((d) => d.active);
+    if (vault.enrollmentLocked || activeDevices.length >= MAX_ENROLLED_DEVICES) {
       return forbiddenResponse(
         'Device enrollment is locked or maximum 2-device limit reached.'
       );
     }
 
-    const cookieValue = await createPreviewCookieValue(
-      expectedSecret,
-      enrolled.vault.epoch,
-      enrolled.device.id
-    );
     const targetNext = sanitizeNextPath(
       url.searchParams.get('next') ?? ticket.nextPath,
       '/lab/002-light-bender-lab'
     );
 
-    const headers = new Headers({
-      ...MAIN_SITE_SECURITY_HEADERS,
-      Location: targetNext,
-      'Cache-Control': 'no-store',
-    });
-    headers.append('Set-Cookie', buildPreviewSetCookieHeader(cookieValue, isHttps));
-
-    return new Response(null, { status: 302, headers });
+    return new Response(
+      renderPairConfirmPage(pairToken, targetNext, describeDevice(context.request)),
+      {
+        status: 200,
+        headers: {
+          ...MAIN_SITE_SECURITY_HEADERS,
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'private, no-store',
+        },
+      }
+    );
   }
 
   // 4. Master Secret Bootstrap (/_preview-auth?key=<secret>)
@@ -639,6 +793,76 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     return notFoundResponse();
   }
 
+  const bodyText = await context.request.text();
+  const form = new URLSearchParams(bodyText);
+  const action = form.get('action') ?? '';
+  const nextPath = sanitizeNextPath(form.get('next'), '/lab/002-light-bender-lab');
+
+  // Redeem single-use pairing ticket via same-origin POST (immune to messaging link-preview bots)
+  if (action === 'redeem_pair') {
+    const pairToken = (form.get('pair') ?? '').trim();
+    const kv = context.env.STUDIO_DRAFTS_KV;
+    if (!kv || !PAIR_TOKEN_PATTERN.test(pairToken)) {
+      return notFoundResponse();
+    }
+
+    const kvKey = `${PAIR_KV_PREFIX}${pairToken}`;
+    const rawTicket = await kv.get(kvKey, 'text');
+    if (!rawTicket) {
+      return notFoundResponse();
+    }
+
+    // Strict single-use: delete immediately before enrollment
+    if (kv.delete) {
+      await kv.delete(kvKey);
+    }
+
+    let ticket: PairTicketRecord | null = null;
+    try {
+      const parsed: unknown = JSON.parse(rawTicket);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        ticket = parsed as PairTicketRecord;
+      }
+    } catch {
+      return notFoundResponse();
+    }
+
+    if (!ticket || !Number.isFinite(ticket.expiresAt) || Date.now() > ticket.expiresAt) {
+      return notFoundResponse();
+    }
+
+    const vault = await loadDeviceVault(kv);
+    if (ticket.epoch !== vault.epoch) {
+      return notFoundResponse();
+    }
+
+    const enrolled = await enrollNewDevice(context.request, context.env, vault);
+    if (!enrolled) {
+      return forbiddenResponse(
+        'Device enrollment is locked or maximum 2-device limit reached.'
+      );
+    }
+
+    const cookieValue = await createPreviewCookieValue(
+      expectedSecret,
+      enrolled.vault.epoch,
+      enrolled.device.id
+    );
+    const targetNext = sanitizeNextPath(
+      form.get('next') ?? ticket.nextPath,
+      '/lab/002-light-bender-lab'
+    );
+
+    const headers = new Headers({
+      ...MAIN_SITE_SECURITY_HEADERS,
+      Location: targetNext,
+      'Cache-Control': 'no-store',
+    });
+    headers.append('Set-Cookie', buildPreviewSetCookieHeader(cookieValue, isHttps));
+
+    return new Response(null, { status: 303, headers });
+  }
+
   const auth = await authenticatePreviewRequest(context.request, context.env);
   if (!auth.authorized) {
     return notFoundResponse();
@@ -669,19 +893,15 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     }
   }
 
-  const bodyText = await context.request.text();
-  const form = new URLSearchParams(bodyText);
-  const action = form.get('action') ?? '';
-  const nextPath = sanitizeNextPath(form.get('next'), '/lab/002-light-bender-lab');
-
   let notice: string | undefined;
   let error: string | undefined;
+  let pairUrl: string | undefined;
   let qrSvg: string | undefined;
 
   if (action === 'generate_qr') {
     const activeCount = vault.devices.filter((d) => d.active).length;
     if (!kv?.put) {
-      error = 'KV storage binding is required to generate one-time pairing codes.';
+      error = 'KV storage binding is required to generate one-time pairing links.';
     } else if (vault.enrollmentLocked) {
       error = 'Enrollment is locked. Unlock enrollment before pairing a new device.';
     } else if (activeCount >= MAX_ENROLLED_DEVICES) {
@@ -698,9 +918,9 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       await kv.put(`${PAIR_KV_PREFIX}${pairToken}`, JSON.stringify(ticket), {
         expirationTtl: PAIR_TTL_SECONDS,
       });
-      const pairUrl = `${url.origin}/_preview-auth?pair=${pairToken}&next=${encodeURIComponent(nextPath)}`;
+      pairUrl = `${url.origin}/_preview-auth?pair=${pairToken}&next=${encodeURIComponent(nextPath)}`;
       qrSvg = renderQrSvg(pairUrl);
-      notice = `Generated a single-use QR pairing code valid for ${PAIR_TTL_SECONDS} seconds.`;
+      notice = `Generated a single-use pairing link valid for ${Math.round(PAIR_TTL_SECONDS / 60)} minutes.`;
     }
   } else if (action === 'toggle_lock') {
     if (!kv?.put) {
@@ -769,6 +989,7 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
       currentDeviceId,
       notice,
       error,
+      pairUrl,
       qrSvg,
       nextPath,
     }),

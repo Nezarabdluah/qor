@@ -675,7 +675,7 @@ test('2-device security vault enforces 404 gating, single-use 60s QR pairing, 2-
     assert.ok(httpCookie.startsWith('qor_preview='), 'HTTP dev cookie must use qor_preview');
     assert.doesNotMatch(httpCookie, /;\s*Secure\b/, 'HTTP dev cookie must omit Secure');
 
-    // 3. Authenticated POST generates 60s one-time offline SVG QR code
+    // 3. Authenticated POST generates 180s one-time bot-safe pairing link + optional offline SVG QR
     const genQrRes = await authFn.onRequestPost({
       request: new Request('https://qor-lab.pages.dev/_preview-auth?panel=1', {
         method: 'POST',
@@ -693,12 +693,13 @@ test('2-device security vault enforces 404 gating, single-use 60s QR pairing, 2-
     });
     assert.equal(genQrRes.status, 200);
     const qrHtml = await genQrRes.text();
+    assert.match(qrHtml, /https:\/\/qor-lab\.pages\.dev\/_preview-auth\?pair=/, 'panel must display copyable one-time pairing link');
     assert.match(qrHtml, /<svg[^>]+xmlns="http:\/\/www\.w3\.org\/2000\/svg"/, 'panel must render inline local SVG QR');
     assert.doesNotMatch(qrHtml, /chart\.googleapis|api\.qrserver|quickchart/i, 'panel must never use external QR APIs');
 
     const pairKeys = [...store.keys()].filter((k) => k.startsWith('_auth/pair/'));
     assert.equal(pairKeys.length, 1, 'exactly one pair token should be written to KV');
-    assert.equal(ttls.get(pairKeys[0]), 60, 'pair token must use 60-second KV TTL');
+    assert.equal(ttls.get(pairKeys[0]), 180, 'pair token must use 180-second (3 min) KV TTL');
     const pairToken = pairKeys[0].slice('_auth/pair/'.length);
 
     // Sanity-check standalone QR matrix finder pattern + dark module
@@ -707,26 +708,51 @@ test('2-device security vault enforces 404 gating, single-use 60s QR pairing, 2-
     assert.equal(matrix.modules[0], 1, 'top-left finder corner must be dark');
     assert.equal(matrix.modules[(matrix.size - 8) * matrix.size + 8], 1, 'QR dark module must be set');
 
-    // First scan on iPhone enrolls Slot 2, deletes pair token, issues __Host-qor_preview
-    const firstPairRes = await authFn.onRequestGet({
+    // Bot-safe GET landing page: messaging link preview (WhatsApp/Telegram) MUST NOT consume token
+    const botPreviewRes = await authFn.onRequestGet({
       request: new Request(
         `https://qor-lab.pages.dev/_preview-auth?pair=${pairToken}&next=%2Flab%2F002-light-bender-lab`,
-        { headers: { 'User-Agent': iphoneUa } }
+        { headers: { 'User-Agent': 'WhatsApp/2.24.0' } }
       ),
       params: {},
       env,
       next,
     });
-    assert.equal(firstPairRes.status, 302, 'first pair token use must redirect');
+    assert.equal(botPreviewRes.status, 200, 'GET pairing link must render safe confirmation page');
+    assert.equal(store.has(pairKeys[0]), true, 'GET link preview must NOT consume the one-time token');
+    assert.equal(botPreviewRes.headers.get('Set-Cookie'), null, 'GET confirmation page must never issue a cookie');
+
+    // Same-origin POST redeem_pair on iPhone enrolls Slot 2, deletes pair token, issues __Host-qor_preview
+    const firstPairRes = await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          'User-Agent': iphoneUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `action=redeem_pair&pair=${encodeURIComponent(pairToken)}&next=%2Flab%2F002-light-bender-lab`,
+      }),
+      params: {},
+      env,
+      next,
+    });
+    assert.equal(firstPairRes.status, 303, 'first pair redemption must redirect');
     assert.equal(firstPairRes.headers.get('Location'), '/lab/002-light-bender-lab');
-    assert.equal(store.has(pairKeys[0]), false, 'pair token must be deleted immediately on first use');
+    assert.equal(store.has(pairKeys[0]), false, 'pair token must be deleted immediately on first redemption');
     const iphoneCookieHeader = extractCookiePair(firstPairRes, '__Host-qor_preview');
     const iphoneCookieValue = iphoneCookieHeader.split(';')[0];
 
-    // Second use of the same pair token -> 404
-    const secondPairRes = await authFn.onRequestGet({
-      request: new Request(`https://qor-lab.pages.dev/_preview-auth?pair=${pairToken}`, {
-        headers: { 'User-Agent': iphoneUa },
+    // Second redemption attempt (POST or GET) -> 404
+    const secondPairRes = await authFn.onRequestPost({
+      request: new Request('https://qor-lab.pages.dev/_preview-auth', {
+        method: 'POST',
+        headers: {
+          Origin: 'https://qor-lab.pages.dev',
+          'User-Agent': iphoneUa,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `action=redeem_pair&pair=${encodeURIComponent(pairToken)}`,
       }),
       params: {},
       env,
